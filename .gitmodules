@@ -1,0 +1,12 @@
+[submodule "assets/icons/bootstrap-icons"]
+	path = assets/icons/bootstrap-icons
+	url = https://github.com/twbs/icons.git
+[submodule "assets/icons/heroicons"]
+	path = assets/icons/heroicons
+	url = https://github.com/tailwindlabs/heroicons.git
+[submodule "assets/icons/tabler"]
+	path = assets/icons/tabler
+	url = https://github.com/tabler/tabler-icons.git
+[submodule "assets/icons/simple-icons"]
+	path = assets/icons/simple-icons
+	url = https://github.com/simple-icons/simple-icons.git
