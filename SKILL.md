@@ -34,6 +34,8 @@ description: 新建、编写、精简、重排、打磨学术 PPT，适合论文
 - 验证用 `pptx_helpers.verify_opens_com(path)`（读写模式打开，返回 `ok=False` 即损坏）。注意 `render_pdf` / `export_png` 是只读打开，对软损坏不敏感，成功导出 PDF/PNG 不代表文件没坏，**不能替代** `verify_opens_com`。
 - 图表内嵌的 xlsx 是损坏高发区：含图表的 deck 交付前再用 `pptx_helpers.verify_charts_com(path)` 确认图表未被“修复”删除（PowerPoint 识别图表数 = 文件 chart part 数）。
 - 保存失败、验证打不开、仅含部分页的中间文件（`test_*`、`simple*`、`debug_*`、`sub*`、`*_ascii*`）必须删除；交付目录只留最终 `.pptx`、构建脚本、预览和 QA。
+17. 字号要跟着框走，别小字配大空白。短标签调 `shape_cookbook._auto_label_size` 或 `deck_program._fit_size` 按框大小算字号（装满框 2/3 以上，14–22pt），不要写死 14pt 让大框空荡荡。
+18. 新建图形和卡片必须走 `smart_layout.LayoutPlan` 或 `deck_program.SlidePlan`，不要在业务/页面生成脚本里裸调 `slide.shapes.add_shape` / `add_textbox` 传手算坐标。`python-pptx` 只是写入器，排版由布局求解层负责——绕过它就是让 LLM 自己算坐标，必然重叠、溢出、失衡。绘制层 helper（`deck_program.py`、`shape_cookbook.py`、`pptx_helpers.py`）内部用 `add_shape` 是实现细节，不在此列。
 
 ## 2. 标准工作流
 

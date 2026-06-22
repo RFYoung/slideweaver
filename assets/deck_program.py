@@ -13,7 +13,7 @@ from typing import Iterable, Literal, Optional, Sequence
 
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
-from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.enum.text import MSO_ANCHOR, MSO_AUTO_SIZE, PP_ALIGN
 from pptx.oxml.ns import qn
 from pptx.util import Inches, Pt
 
@@ -46,6 +46,7 @@ class Block:
     weight: int = 1
     accent: str = ""
     role: str = ""
+    rounded: bool = False  # 仅小元件（标签/胶囊/徽章）建议开；信息卡底默认直角
 
     @property
     def text(self) -> str:
@@ -100,9 +101,23 @@ def _textbox(slide, x, y, w, h, text: str, size: float, theme: Theme, color: str
     return shape
 
 
+def _fit_size(text, w, h, base: float = 14.0, max_pt: float = 22.0) -> float:
+    """按框尺寸给字号：短文本放大装满框，长文本回到 14pt 下限。空文本/零尺寸返回下限。"""
+    text = str(text or "")
+    if not text.strip() or w <= 0 or h <= 0:
+        return base
+    longest = max((len(ln) for ln in text.split("\n")), default=1)
+    lines = max(1, len([ln for ln in text.split("\n") if ln]))
+    by_width = (w * 72 * 0.72) / max(longest, 1)
+    by_height = (h * 72 * 0.68) / (lines * 1.2)
+    return max(base, min(max_pt, by_width, by_height))
+
+
 def _card(slide, box: sl.Box, block: Block, theme: Theme):
+    # 信息卡底默认直角；仅 block.rounded=True 时用圆角（留给按钮/标签/胶囊等小元件）
+    kind = MSO_SHAPE.ROUNDED_RECTANGLE if getattr(block, "rounded", False) else MSO_SHAPE.RECTANGLE
     shape = slide.shapes.add_shape(
-        MSO_SHAPE.ROUNDED_RECTANGLE,
+        kind,
         Inches(box.x),
         Inches(box.y),
         Inches(box.w),
@@ -110,27 +125,32 @@ def _card(slide, box: sl.Box, block: Block, theme: Theme):
     )
     shape.fill.solid()
     shape.fill.fore_color.rgb = rgb(theme.surface)
-    shape.line.color.rgb = rgb(block.accent or theme.line)
+    shape.line.color.rgb = rgb(theme.line)   # 弱分隔线，不用强调色描边
     shape.line.width = Pt(1)
-    shape.text_frame.word_wrap = True
-    shape.text_frame.vertical_anchor = MSO_ANCHOR.MIDDLE
-    shape.text_frame.margin_left = shape.text_frame.margin_right = Pt(8)
-    shape.text_frame.margin_top = shape.text_frame.margin_bottom = Pt(5)
-    shape.adjustments[0] = 0.08
+    shape.shadow.inherit = False              # 去掉 python-pptx 默认阴影
+    if kind == MSO_SHAPE.ROUNDED_RECTANGLE:
+        shape.adjustments[0] = 0.06
     tf = shape.text_frame
+    tf.word_wrap = True
+    tf.vertical_anchor = MSO_ANCHOR.MIDDLE
+    tf.auto_size = MSO_AUTO_SIZE.NONE  # 防 PowerPoint 自动缩字到 14pt 以下
+    tf.margin_left = tf.margin_right = Pt(8)
+    tf.margin_top = tf.margin_bottom = Pt(5)
     tf.clear()
     p = tf.paragraphs[0]
     p.space_after = Pt(2)
     r = p.add_run()
     r.text = block.title
-    _set_font(r, 16, theme, block.accent or theme.primary_dark, True)
+    _set_font(r, _fit_size(block.title, box.w - 0.4, box.h * 0.4), theme,
+              block.accent or theme.primary_dark, True)
     if block.body:
         p2 = tf.add_paragraph()
         p2.space_after = Pt(0)
         p2.line_spacing = 1.08
         r2 = p2.add_run()
         r2.text = block.body
-        _set_font(r2, 14, theme, theme.ink, False)
+        _set_font(r2, _fit_size(block.body, box.w - 0.4, box.h * 0.5, max_pt=16),
+                  theme, theme.ink, False)
     return shape
 
 

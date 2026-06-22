@@ -70,20 +70,27 @@ def _font(run, sz, color, bold, font=FONT):
             e = rPr.makeelement(qn(tag), {}); rPr.append(e)
         e.set("typeface", font)
 
-def _label(shape, text, sz=MIN_FONT_PT, color="FFFFFF", bold=True, anchor=MSO_ANCHOR.MIDDLE):
+def _label(shape, text, sz=None, color="FFFFFF", bold=True, anchor=MSO_ANCHOR.MIDDLE):
     tf = shape.text_frame; tf.word_wrap = True; tf.vertical_anchor = anchor
     for m in ("margin_left", "margin_right", "margin_top", "margin_bottom"):
         setattr(tf, m, IN(0.05))
     if not text:
         return
+    # 默认按形状尺寸自适应字号（短标签放大装满框 2/3 以上，14–22pt）；显式传 sz 则固定
+    if sz is None:
+        w_in = shape.width / 914400
+        h_in = shape.height / 914400
+        sz = _auto_label_size(text, w_in, h_in)
     for i, ln in enumerate(text.split("\n")):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()
         p.alignment = PP_ALIGN.CENTER
         r = p.add_run(); r.text = ln; _font(r, sz, color, bold)
 
 def _auto_label_size(text, w, h, base=MIN_FONT_PT, max_pt=22):
-    """按形状尺寸给短标签放大字号；长文本仍回到 14pt，避免硬塞。"""
+    """按形状尺寸给短标签放大字号；长文本回到 14pt。空文本/零尺寸返回下限。"""
     text = str(text or "")
+    if not text.strip() or w <= 0 or h <= 0:
+        return base
     lines = [ln for ln in text.split("\n") if ln]
     longest = max((len(ln) for ln in lines), default=1)
     line_count = max(1, len(lines))
@@ -99,6 +106,32 @@ def _textbox(slide, x, y, w, h, text, sz=MIN_FONT_PT, color=INK, bold=False, ali
     p = tf.paragraphs[0]; p.alignment = align
     r = p.add_run(); r.text = text; _font(r, sz, color, bold)
     return tb
+
+_NODE_KIND_ROUNDED = False  # 图形节点默认直角；需要圆角小元件改 True 或调 _node_kind(True)
+
+def _node_kind(rounded: bool | None = None):
+    """图形节点形状。默认直角 RECTANGLE（信息卡/节点底）；rounded=True 留给按钮/标签/胶囊等小元件。
+    不传 rounded 时读模块开关 _NODE_KIND_ROUNDED（运行时改可生效，避免默认参数在定义时绑定的陷阱）。"""
+    if rounded is None:
+        rounded = _NODE_KIND_ROUNDED
+    return MSO_SHAPE.ROUNDED_RECTANGLE if rounded else MSO_SHAPE.RECTANGLE
+
+def _arrow_adjust(shape, kind):
+    """按形状尺寸调箭头形状的 adjustments，避免大框里箭头头部被稀释成细线。
+
+    PowerPoint 箭头形状（CHEVRON / RIGHT_ARROW 等）的默认 adjustments 在大尺寸
+    上会让头部占比过小，视觉上变成一根细棍。这里按宽度把头部占比拉回可见范围。"""
+    w = shape.width / 914400.0
+    try:
+        if kind == MSO_SHAPE.CHEVRON:
+            shape.adjustments[0] = max(0.38, min(0.55, 0.55 - (w - 1.5) * 0.02))
+        elif kind in (MSO_SHAPE.RIGHT_ARROW, MSO_SHAPE.LEFT_ARROW,
+                      MSO_SHAPE.UP_ARROW, MSO_SHAPE.DOWN_ARROW):
+            shape.adjustments[0] = max(0.22, min(0.32, 2.6 / max(w, 1.0)))
+            if len(shape.adjustments) > 1:
+                shape.adjustments[1] = 0.72
+    except Exception:
+        pass
 
 def _shape(slide, kind, x, y, w, h, fill, line=None, shadow=False):
     sp = slide.shapes.add_shape(kind, IN(x), IN(y), IN(w), IN(h))
@@ -185,8 +218,8 @@ def suggest_diagram(kind, count=None):
     return funcs[0]
 
 # ---------------------------------------------------------------- 流程箭头
-def chevron_process(slide, items, x=0.7, y=2.7, w=12.0, h=1.25, palette=BLUE, sz=14):
-    """一排 V 形箭头串成的流程。items 是每段文字。"""
+def chevron_process(slide, items, x=0.7, y=2.7, w=12.0, h=1.25, palette=BLUE, sz=None):
+    """一排 V 形箭头串成的流程。items 是每段文字。字号默认按框自适应；传 sz 则固定。"""
     if not items:
         return []
     items = _cap_items(items, max(2, int(w // 1.20)))
@@ -196,6 +229,7 @@ def chevron_process(slide, items, x=0.7, y=2.7, w=12.0, h=1.25, palette=BLUE, sz
         sx = x + i * seg * 0.82
         fill = _ramp(palette, i, n)
         sp = _shape(slide, MSO_SHAPE.CHEVRON, sx, y, seg, h, fill)
+        _arrow_adjust(sp, MSO_SHAPE.CHEVRON)
         _label(sp, it, sz=sz, color=_contrast(fill))
         out.append(sp)
     return out
@@ -219,7 +253,7 @@ def pyramid(slide, levels, x=4.2, top=1.7, w=5.5, h=4.3, palette=BLUE, gap=0.05,
         if labels_right:
             out.append(_textbox(slide, x + w + 0.2, y0, max(2.5, w * 0.7), lh, lab, sz=MIN_FONT_PT, align=PP_ALIGN.LEFT))
         else:
-            _label(sp, lab, sz=MIN_FONT_PT, color=_contrast(fill))
+            _label(sp, lab, color=_contrast(fill))
     return out
 
 # ---------------------------------------------------------------- 漏斗
@@ -235,13 +269,13 @@ def funnel(slide, levels, x=4.2, top=1.7, w=6.0, h=4.3, palette=BLUE, gap=0.05):
         tw = w * (n - i) / n; bw = max(w * (n - i - 1) / n, w * 0.16)
         fill = _ramp(palette, i, n)
         sp = _poly(slide, [(cx - tw / 2, y0), (cx + tw / 2, y0), (cx + bw / 2, y0 + lh), (cx - bw / 2, y0 + lh)], fill)
-        _label(sp, lab, sz=MIN_FONT_PT, color=_contrast(fill))
+        _label(sp, lab, color=_contrast(fill))
         out.append(sp)
     return out
 
 # ---------------------------------------------------------------- 循环
-def cycle(slide, items, cx=6.67, cy=4.0, r=2.2, node=1.25, center_text="", palette=BLUE, sz=MIN_FONT_PT):
-    """环形循环：中心圆 + N 个节点圆均匀分布在环上。如需节点间箭头，可后续叠加连接器。"""
+def cycle(slide, items, cx=6.67, cy=4.0, r=2.2, node=1.25, center_text="", palette=BLUE, sz=None):
+    """环形循环：中心圆 + N 个节点圆均匀分布在环上。如需节点间箭头，可后续叠加连接器。节点字号默认自适应。"""
     if not items:
         return []
     items = _cap_items(items, max(3, int((2 * math.pi * r) // (node * 0.95))))
@@ -254,7 +288,7 @@ def cycle(slide, items, cx=6.67, cy=4.0, r=2.2, node=1.25, center_text="", palet
     ring.shadow.inherit = False; out.append(ring)
     cf = _ramp(palette, 4, 5)
     c = _shape(slide, MSO_SHAPE.OVAL, cx - center_node / 2, cy - center_node / 2, center_node, center_node, cf)
-    _label(c, center_text, sz=sz + 2, color=_contrast(cf)); out.append(c)
+    _label(c, center_text, sz=_auto_label_size(center_text, center_node, center_node, max_pt=24), color=_contrast(cf)); out.append(c)
     for i, it in enumerate(items):
         ang = -math.pi / 2 + 2 * math.pi * i / n
         nx = cx + r * math.cos(ang) - node / 2
@@ -321,7 +355,7 @@ def _edge_point(cx, cy, tx, ty, rx, ry, pad=0.05):
     scale = 1.0 / max(abs(dx) / max(rx - pad, 0.01), abs(dy) / max(ry - pad, 0.01))
     return cx + dx * scale, cy + dy * scale
 
-def radial(slide, center, items, cx=6.67, cy=4.0, r=2.45, node_w=2.3, node_h=0.92, palette=BLUE, sz=MIN_FONT_PT):
+def radial(slide, center, items, cx=6.67, cy=4.0, r=2.45, node_w=2.3, node_h=0.92, palette=BLUE, sz=None):
     """一个中心 + N 个放射节点。先画中心到节点中心的线，再把形状盖在线上。"""
     if not items:
         return []
@@ -342,12 +376,12 @@ def radial(slide, center, items, cx=6.67, cy=4.0, r=2.45, node_w=2.3, node_h=0.9
         conns.append(conn)
 
     c = _shape(slide, MSO_SHAPE.OVAL, cx - center_r, cy - center_r, center_r * 2, center_r * 2, cf)
-    _label(c, center, sz=sz + 2 if center_r >= 0.95 else sz, color=_contrast(cf))
+    _label(c, center, color=_contrast(cf))
 
     out = [c]
     for conn, (i, it, nx, ny) in zip(conns, nodes):
         fill = _ramp(palette, i, n)
-        sp = _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, nx, ny, node_w, node_h, fill)
+        sp = _shape(slide, _node_kind(), nx, ny, node_w, node_h, fill)
         _label(sp, it, sz=sz, color=_contrast(fill))
         out.extend([conn, sp])
     return out
@@ -367,7 +401,7 @@ def matrix2x2(slide, quadrants, x=2.4, y=1.7, w=8.6, h=4.5, palette=BLUE, x_axis
         else:
             title, body = q, ""
         px, py = pos[i]; fill = fills[i]; tc = _contrast(fill)
-        cell = _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, px, py, cw, ch, fill)
+        cell = _shape(slide, _node_kind(), px, py, cw, ch, fill)
         tf = cell.text_frame; tf.word_wrap = True; tf.vertical_anchor = MSO_ANCHOR.TOP
         for m in ("margin_left", "margin_right", "margin_top", "margin_bottom"): setattr(tf, m, IN(0.14))
         p = tf.paragraphs[0]; p.alignment = PP_ALIGN.LEFT
@@ -400,7 +434,7 @@ def comparison(slide, left, right, x=1.3, y=1.7, w=10.7, h=4.6, palette=BLUE, vs
         title, points = col
         points = _cap_items(points, max(2, int((h - 1.05) // 0.44)))
         head = _shape(slide, MSO_SHAPE.RECTANGLE, cx0, y, cw, 0.62, accent)
-        _label(head, title, sz=15, color=_contrast(accent)); out.append(head)
+        _label(head, title, color=_contrast(accent)); out.append(head)
         card, mats = _surface(slide, MSO_SHAPE.RECTANGLE, cx0, y + 0.74, cw, h - 0.74, SURFACE, line=STROKE)
         out.extend(mats)
         out.append(_hairline(slide, cx0 + 0.08, y + 0.82, cw - 0.16, fill=HILITE))
@@ -429,7 +463,7 @@ def layered_architecture(slide, layers, x=0.9, y=1.2, w=11.5, h=4.9, palette=BLU
         modules = _cap_items(modules, max_modules)
         yy = y + i * (row_h + gap)
         fill = _ramp(palette, i, rows)
-        label = _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, yy, title_w, row_h, fill)
+        label = _shape(slide, _node_kind(), x, yy, title_w, row_h, fill)
         _label(label, name, sz=_auto_label_size(name, title_w, row_h, max_pt=20), color=_contrast(fill))
         out.append(label)
 
@@ -479,10 +513,10 @@ def swimlane_process(slide, lanes, steps, x=0.7, y=1.2, w=12.0, h=4.9, palette=B
     for i, lane in enumerate(lanes):
         yy = y + i * (lane_h + gap)
         fill = _ramp(palette, i, lane_count)
-        label = _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, yy, label_w, lane_h, fill)
+        label = _shape(slide, _node_kind(), x, yy, label_w, lane_h, fill)
         _label(label, lane, sz=_auto_label_size(lane, label_w, lane_h, max_pt=22), color=_contrast(fill))
         out.append(label)
-        band = _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x + label_w + 0.10, yy, w - label_w - 0.10, lane_h, palette[0], line="D9E6F7")
+        band = _shape(slide, _node_kind(), x + label_w + 0.10, yy, w - label_w - 0.10, lane_h, palette[0], line="D9E6F7")
         out.append(band)
 
     placed = []
@@ -503,7 +537,7 @@ def swimlane_process(slide, lanes, steps, x=0.7, y=1.2, w=12.0, h=4.9, palette=B
 
     for j, text, cx0, card_y, card_w, card_h in placed:
         fill = _ramp(palette, j, step_count)
-        card = _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, cx0, card_y, card_w, card_h, fill)
+        card = _shape(slide, _node_kind(), cx0, card_y, card_w, card_h, fill)
         _label(card, text, sz=MIN_FONT_PT, color=_contrast(fill))
         out.append(card)
     return out
@@ -520,6 +554,7 @@ def stage_roadmap(slide, stages, x=0.7, y=1.8, w=12.0, h=3.6, palette=BLUE):
     n = len(stages); out = []
     rail_y = y + 0.55
     rail = _shape(slide, MSO_SHAPE.RIGHT_ARROW, x, rail_y, w, 0.34, _ramp(palette, 3, 5))
+    _arrow_adjust(rail, MSO_SHAPE.RIGHT_ARROW)
     out.append(rail)
     slot = w / n
     card_h = h - 1.35
@@ -545,10 +580,10 @@ def stage_roadmap(slide, stages, x=0.7, y=1.8, w=12.0, h=3.6, palette=BLUE):
         for m in ("margin_left", "margin_right", "margin_top", "margin_bottom"):
             setattr(tf, m, IN(0.12))
         p = tf.paragraphs[0]; p.alignment = PP_ALIGN.LEFT
-        r = p.add_run(); r.text = title; _font(r, 15, INK, True)
+        r = p.add_run(); r.text = title; _font(r, _auto_label_size(title, card_w - 0.3, 0.5, max_pt=20), INK, True)
         if body:
             p2 = tf.add_paragraph(); p2.alignment = PP_ALIGN.LEFT
-            r2 = p2.add_run(); r2.text = body; _font(r2, MIN_FONT_PT, INK, False)
+            r2 = p2.add_run(); r2.text = body; _font(r2, _auto_label_size(body, card_w - 0.3, card_h - 0.8, max_pt=16), INK, False)
     return out
 
 # ---------------------------------------------------------------- KPI 指标卡
@@ -597,8 +632,8 @@ def fishbone(slide, problem, bones, x=0.8, y=1.4, w=11.7, h=4.8, palette=BLUE):
     spine_y = y + h / 2
     spine = _shape(slide, MSO_SHAPE.RIGHT_ARROW, x + 0.10, spine_y - 0.10, w - 1.80, 0.20, _ramp(palette, 3, 5))
     out.append(spine)
-    head = _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x + w - 1.55, spine_y - 0.48, 1.55, 0.96, _ramp(palette, 4, 5))
-    _label(head, problem, sz=MIN_FONT_PT, color=_contrast(_ramp(palette, 4, 5)))
+    head = _shape(slide, _node_kind(), x + w - 1.55, spine_y - 0.48, 1.55, 0.96, _ramp(palette, 4, 5))
+    _label(head, problem, color=_contrast(_ramp(palette, 4, 5)))
     out.append(head)
 
     n = len(bones)
@@ -614,7 +649,7 @@ def fishbone(slide, problem, bones, x=0.8, y=1.4, w=11.7, h=4.8, palette=BLUE):
         conn.line.color.rgb = RGBColor.from_string(_ramp(palette, i, n)); conn.line.width = Pt(1.5); conn.shadow.inherit = False
         out.append(conn)
         tag_y = tip_y - 0.48 if up else tip_y
-        tag = _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, bx - 1.48, tag_y, 1.72, 0.50, _ramp(palette, i, n))
+        tag = _shape(slide, _node_kind(), bx - 1.48, tag_y, 1.72, 0.50, _ramp(palette, i, n))
         _label(tag, label, sz=MIN_FONT_PT, color=_contrast(_ramp(palette, i, n)))
         out.append(tag)
         item_limit = 2 if h >= 3.8 else 1
@@ -711,7 +746,7 @@ def org_tree(slide, root, x=0.7, y=1.1, w=12.0, h=4.9, palette=BLUE):
             name = node.get("name", str(node)) if isinstance(node, dict) else str(node)
             xx = start_x + i * (node_w + 0.18)
             fill = _ramp(palette, li, max(len(levels), 2))
-            box = _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, xx, yy, node_w, node_h, fill)
+            box = _shape(slide, _node_kind(), xx, yy, node_w, node_h, fill)
             _label(box, name, sz=MIN_FONT_PT, color=_contrast(fill))
             out.append(box)
             centers.append((xx + node_w / 2, yy + node_h / 2, node))
@@ -799,7 +834,7 @@ def pillars(slide, roof, columns, base=None, x=0.8, y=1.2, w=11.8, h=4.9, palett
     roof_h = 0.72
     roof_fill = _ramp(palette, 4, 5)
     roof_shape = _poly(slide, [(x + 0.45, y), (x + w - 0.45, y), (x + w, y + roof_h), (x, y + roof_h)], roof_fill)
-    _label(roof_shape, roof, sz=18, color=_contrast(roof_fill))
+    _label(roof_shape, roof, color=_contrast(roof_fill))
     out.append(roof_shape)
     base_h = 0.52 if base else 0
     col_top = y + roof_h + 0.28
@@ -811,7 +846,7 @@ def pillars(slide, roof, columns, base=None, x=0.8, y=1.2, w=11.8, h=4.9, palett
         items = col.get("items", []) if isinstance(col, dict) else []
         xx = x + i * (col_w + gap)
         fill = _ramp(palette, i, len(columns))
-        pillar = _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, xx, col_top, col_w, col_h, palette[0], line=fill)
+        pillar = _shape(slide, _node_kind(), xx, col_top, col_w, col_h, palette[0], line=fill)
         tf = pillar.text_frame; tf.word_wrap = True; tf.vertical_anchor = MSO_ANCHOR.TOP
         for margin in ("margin_left", "margin_right", "margin_top", "margin_bottom"):
             setattr(tf, margin, IN(0.13))
@@ -825,7 +860,7 @@ def pillars(slide, roof, columns, base=None, x=0.8, y=1.2, w=11.8, h=4.9, palett
         out.append(pillar)
     if base:
         bf = _ramp(palette, 3, 5)
-        base_shape = _shape(slide, MSO_SHAPE.ROUNDED_RECTANGLE, x, y + h - base_h, w, base_h, bf)
+        base_shape = _shape(slide, _node_kind(), x, y + h - base_h, w, base_h, bf)
         _label(base_shape, base, sz=MIN_FONT_PT, color=_contrast(bf))
         out.append(base_shape)
     return out
